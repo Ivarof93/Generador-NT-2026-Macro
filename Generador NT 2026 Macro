@@ -13,57 +13,83 @@ Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
 End Function
 
 ' =============================================================================
-' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN de un libro.
+' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN.
 '
-' Estructura desde columna Y (índice 25):
-'   ENE = cols 25-27  |  FEB = 28-30  |  MAR = 31-33  |  ...  |  DIC = 61-63
-'   T1  = cols 64-66  |  T2  = 67-69  |  T3  = 70-72  |  T4   = 73-75
-'   AÑO = cols 76-78  (siempre visible)
+' Estructura de columnas desde Y (índice 25):
 '
-' MesInicio y MesFin son enteros 1-12.
-' Un trimestre se muestra si al menos un mes suyo cae dentro del período.
+'   Meses (12 x 3 cols = 36 columnas):
+'     ENE = 25-27 | FEB = 28-30 | MAR = 31-33 | ABR = 34-36
+'     MAY = 37-39 | JUN = 40-42 | JUL = 43-45 | AGO = 46-48
+'     SEP = 49-51 | OCT = 52-54 | NOV = 55-57 | DIC = 58-60
+'
+'   Trimestres (4 x 3 cols = 12 columnas):
+'     T1 = 61-63 | T2 = 64-66 | T3 = 67-69 | T4 = 70-72
+'
+'   Año (siempre visible):
+'     AÑO = 73-75
+'
+' CORRECCIÓN v2: COL_BASE=25, COL_T1=61, COL_ANNO=73
+' (versión anterior tenía COL_T1=64 y COL_ANNO=76 — desfase de 3 columnas)
+'
+' Regla trimestres:
+'   Un trimestre se MUESTRA si su rango de meses solapa con [MesInicio, MesFin].
+'   Solapamiento: tIni(t) <= MesFin  Y  tFin(t) >= MesInicio
 ' =============================================================================
 Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, MesFin As Integer)
     Dim ws As Worksheet
     For Each ws In wb.Sheets
         If ws.Name = "VACUNACIÓN" Then
 
-            Const COL_BASE  As Integer = 25   ' Columna Y = PROG ENE
-            Const COL_T1    As Integer = 64   ' Inicio bloque trimestres
-            Const COL_ANNO  As Integer = 76   ' Inicio bloque AÑO
+            ' ---- Constantes de layout (CORREGIDAS) ----
+            Const COL_BASE  As Integer = 25   ' Columna Y ? inicio de ENE (PROG ENE)
+            Const COL_T1    As Integer = 61   ' Inicio de T1 (PROG T1)  — era 64, INCORRECTO
+            Const COL_ANNO  As Integer = 73   ' Inicio de AÑO (PROG AÑO) — era 76, INCORRECTO
 
-            ' --- Meses: 12 bloques de 3 columnas (PROG / VAC / %) -----------
+            ' ---- Validar entradas ----
+            If MesInicio < 1 Then MesInicio = 1
+            If MesInicio > 12 Then MesInicio = 12
+            If MesFin < MesInicio Then MesFin = MesInicio
+            If MesFin > 12 Then MesFin = 12
+
+            ' ---- Columnas de meses (ENE=1 … DIC=12) ----
             Dim mes As Integer
             For mes = 1 To 12
-                Dim c As Integer
-                c = COL_BASE + (mes - 1) * 3
-                Dim ocultar As Boolean
-                ocultar = (mes < MesInicio) Or (mes > MesFin)
-                ws.Columns(c).Hidden = ocultar
-                ws.Columns(c + 1).Hidden = ocultar
-                ws.Columns(c + 2).Hidden = ocultar
+                Dim colMes As Integer
+                colMes = COL_BASE + (mes - 1) * 3
+                Dim ocultarMes As Boolean
+                ocultarMes = (mes < MesInicio) Or (mes > MesFin)
+                ws.Columns(colMes).Hidden = ocultarMes
+                ws.Columns(colMes + 1).Hidden = ocultarMes
+                ws.Columns(colMes + 2).Hidden = ocultarMes
             Next mes
 
-            ' --- Trimestres: 4 bloques de 3 columnas -----------------------
-            Dim trimIni(1 To 4) As Integer
-            Dim trimFin(1 To 4) As Integer
-            trimIni(1) = 1:  trimFin(1) = 3
-            trimIni(2) = 4:  trimFin(2) = 6
-            trimIni(3) = 7:  trimFin(3) = 9
-            trimIni(4) = 10: trimFin(4) = 12
+            ' ---- Columnas de trimestres ----
+            ' Límites de mes para cada trimestre
+            Dim tIni(1 To 4) As Integer
+            Dim tFin(1 To 4) As Integer
+            tIni(1) = 1:  tFin(1) = 3
+            tIni(2) = 4:  tFin(2) = 6
+            tIni(3) = 7:  tFin(3) = 9
+            tIni(4) = 10: tFin(4) = 12
 
             Dim t As Integer
             For t = 1 To 4
                 Dim colT As Integer
                 colT = COL_T1 + (t - 1) * 3
-                Dim mostrar As Boolean
-                mostrar = (trimIni(t) <= MesFin) And (trimFin(t) >= MesInicio)
-                ws.Columns(colT).Hidden = Not mostrar
-                ws.Columns(colT + 1).Hidden = Not mostrar
-                ws.Columns(colT + 2).Hidden = Not mostrar
+
+                ' Visible si hay solapamiento entre el trimestre y [MesInicio, MesFin]
+                Dim haySolapamiento As Boolean
+                haySolapamiento = (tIni(t) <= MesFin) And (tFin(t) >= MesInicio)
+
+                Dim ocultarT As Boolean
+                ocultarT = Not haySolapamiento
+
+                ws.Columns(colT).Hidden = ocultarT
+                ws.Columns(colT + 1).Hidden = ocultarT
+                ws.Columns(colT + 2).Hidden = ocultarT
             Next t
 
-            ' --- AÑO: siempre visible ---------------------------------------
+            ' ---- AÑO: siempre visible ----
             ws.Columns(COL_ANNO).Hidden = False
             ws.Columns(COL_ANNO + 1).Hidden = False
             ws.Columns(COL_ANNO + 2).Hidden = False
@@ -76,29 +102,43 @@ End Sub
 ' =============================================================================
 ' Subrutina principal
 '
-' Parámetros:
-'   RutaTxt      - Ruta completa al archivo .txt de la IPS
-'   RutaSalida   - Ruta completa donde se guardará la copia .xlsm
-'   NombreQuery  - Nombre exacto del Power Query a actualizar
-'   MesCorte     - Mes hasta el que se evalúa el período (1-12); se escribe en C19
-'   MesInicio    - Primer mes del período (1 para prórroga, mes inicio de vigencia)
+' Parámetros (orden EXACTO que envía Python vía excel.Run):
+'   RutaTxt    - Ruta al .txt de la IPS
+'   RutaSalida - Ruta destino del .xlsm resultante
+'   NombreQuery- Nombre del Power Query a actualizar
+'   MesCorte   - Último mes del período  ? se escribe en C19
+'   MesInicio  - Primer mes del período  ? se escribe en C20
+'
+' Ejemplos de resultado con la corrección:
+'   Prorroga ENE-ENE  ? MesCorte=1, MesInicio=1
+'     Columnas visibles: ENE | T1 | AÑO          ? antes mostraba T2 (bug)
+'
+'   Vigencia MAR-MAY  ? MesCorte=5, MesInicio=3
+'     Columnas visibles: MAR ABR MAY | T1 T2 | AÑO
+'
+'   Seguimiento ENE-DIC ? MesCorte=12, MesInicio=1
+'     Columnas visibles: ENE…DIC | T1 T2 T3 T4 | AÑO
 ' =============================================================================
 Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
                         NombreQuery As String, _
                         MesCorte As Integer, MesInicio As Integer)
 
+    ' Forzar valores válidos ante datos sucios
+    If MesInicio < 1 Then MesInicio = 1
+    If MesInicio > 12 Then MesInicio = 12
+    If MesCorte < MesInicio Then MesCorte = MesInicio
+    If MesCorte > 12 Then MesCorte = 12
+
     ' =========================================================================
-    ' FASE 1 — Preparar la plantilla con los datos correctos
+    ' FASE 1 — Actualizar Power Query y refrescar datos
     ' =========================================================================
 
-    ' 1a. Actualizar ruta del Power Query PRIMERO
+    ' 1a. Actualizar ruta en la fórmula M
     Dim Qry As WorkbookQuery
     Set Qry = ThisWorkbook.Queries(NombreQuery)
     Qry.Formula = ActualizarRutaM(Qry.Formula, RutaTxt)
 
-    ' 1b. Refrescar SOLO conexiones no-OLAP
-    '     Las cachés OLAP (Power Pivot / modelo de datos) se actualizan solas
-    '     en cascada cuando se refresca el Power Query que las alimenta.
+    ' 1b. Refrescar solo conexiones no-OLAP
     Dim conn As WorkbookConnection
     For Each conn In ThisWorkbook.Connections
         Dim esOLAP As Boolean
@@ -125,11 +165,12 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Application.CalculateUntilAsyncQueriesDone
     DoEvents
 
-    ' 1c. Escribir C19 DESPUÉS del refresco
+    ' 1c. Escribir MesCorte en C19 y MesInicio en C20 DESPUÉS del refresco
     Dim wsVac As Worksheet
     For Each wsVac In ThisWorkbook.Sheets
         If wsVac.Name = "VACUNACIÓN" Then
             wsVac.Range("C19").Value = MesCorte
+            wsVac.Range("C20").Value = MesInicio
             Exit For
         End If
     Next wsVac
@@ -142,11 +183,6 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
 
     ' =========================================================================
     ' FASE 2 — Ajustar la plantilla ANTES del SaveCopyAs
-    '          (columnas + segmentadores + hojas)
-    '          CLAVE: todo esto se hace aquí para que la COPIA ya salga lista
-    '          sin necesidad de abrirla en otra instancia de Excel.
-    '          Abrirla en otra instancia con conexiones OLAP provoca un
-    '          recálculo parcial del modelo de datos que corrompe los valores.
     ' =========================================================================
 
     ' 2a. Ocultar columnas fuera del período [MesInicio, MesCorte]
@@ -184,8 +220,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         ws.Visible = IIf(estaEnLista, xlSheetVisible, xlSheetVeryHidden)
     Next ws
 
-    ' 2d. Desactivar "actualizar al abrir" en todas las conexiones de la plantilla
-    '     antes del SaveCopyAs, para que la copia herede este estado.
+    ' 2d. Desactivar "actualizar al abrir" en todas las conexiones
     For Each conn In ThisWorkbook.Connections
         On Error Resume Next
         If conn.Type = xlConnectionTypeOLEDB Then
@@ -199,12 +234,10 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next conn
 
     ' 2e. Desactivar RefreshOnFileOpen en PivotCaches no-OLAP
-    '     (los OLAP NO se tocan: desconectarlos vaciaría los datos del modelo)
     Dim pc As PivotCache
     On Error Resume Next
     For Each pc In ThisWorkbook.PivotCaches
         pc.RefreshOnFileOpen = False
-        ' Solo desconectar cachés de rangos locales, nunca las OLAP
         If pc.SourceType <> xlExternal Then
             If pc.IsConnected Then pc.Disconnect
         End If
@@ -212,7 +245,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     On Error GoTo 0
 
     ' =========================================================================
-    ' FASE 3 — Guardar la copia (ya con columnas ocultas y ajustes aplicados)
+    ' FASE 3 — Guardar la copia
     ' =========================================================================
     Dim FSO As Object
     Set FSO = CreateObject("Scripting.FileSystemObject")
@@ -223,7 +256,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     ThisWorkbook.SaveCopyAs RutaSalida
 
     ' =========================================================================
-    ' FASE 4 — Restaurar la plantilla a su estado original
+    ' FASE 4 — Restaurar la plantilla al estado original
     ' =========================================================================
 
     ' 4a. Restaurar visibilidad de hojas
@@ -238,10 +271,19 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         Next sl
     Next sc
 
-    ' 4c. Restaurar columnas (mostrar todas)
+    ' 4c. Restaurar columnas (mostrar todas: meses 1 a 12 + todos los trimestres + año)
     OcultarColumnasIrrelevantes ThisWorkbook, 1, 12
 
-    ' 4d. Restaurar RefreshOnFileOpen en conexiones
+    ' 4d. Restaurar C19 y C20 a valores base
+    For Each wsVac In ThisWorkbook.Sheets
+        If wsVac.Name = "VACUNACIÓN" Then
+            wsVac.Range("C19").Value = 12
+            wsVac.Range("C20").Value = 1
+            Exit For
+        End If
+    Next wsVac
+
+    ' 4e. Restaurar RefreshOnFileOpen en conexiones
     For Each conn In ThisWorkbook.Connections
         On Error Resume Next
         If conn.Type = xlConnectionTypeOLEDB Then
@@ -252,7 +294,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         On Error GoTo 0
     Next conn
 
-    ' 4e. Restaurar PivotCaches no-OLAP (reconectar si es necesario)
+    ' 4f. Restaurar PivotCaches no-OLAP
     On Error Resume Next
     For Each pc In ThisWorkbook.PivotCaches
         pc.RefreshOnFileOpen = True
@@ -261,6 +303,10 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         End If
     Next pc
     On Error GoTo 0
+
+    ' Cálculo final de restauración
+    Application.CalculateFull
+    DoEvents
 
 End Sub
 
