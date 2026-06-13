@@ -1,0 +1,267 @@
+' =============================================================================
+' Actualiza la ruta del archivo en la fórmula M del Power Query
+' =============================================================================
+Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
+    Dim posInicio As Long, posFin As Long
+    posInicio = InStr(1, UCase(FormulaActual), "FILE.CONTENTS(""") + 15
+    If posInicio > 15 Then
+        posFin = InStr(posInicio, FormulaActual, Chr(34))
+        ActualizarRutaM = Left(FormulaActual, posInicio - 1) & NuevaRuta & Mid(FormulaActual, posFin)
+    Else
+        ActualizarRutaM = FormulaActual
+    End If
+End Function
+
+' =============================================================================
+' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN de un libro.
+'
+' Estructura desde columna Y (índice 25):
+'   ENE = cols 25-27  |  FEB = 28-30  |  MAR = 31-33  |  ...  |  DIC = 61-63
+'   T1  = cols 64-66  |  T2  = 67-69  |  T3  = 70-72  |  T4   = 73-75
+'   AÑO = cols 76-78  (siempre visible)
+'
+' MesInicio y MesFin son enteros 1-12.
+' Un trimestre se muestra si al menos un mes suyo cae dentro del período.
+' =============================================================================
+Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, MesFin As Integer)
+    Dim ws As Worksheet
+    For Each ws In wb.Sheets
+        If ws.Name = "VACUNACIÓN" Then
+
+            Const COL_BASE  As Integer = 25   ' Columna Y = PROG ENE
+            Const COL_T1    As Integer = 64   ' Inicio bloque trimestres
+            Const COL_ANNO  As Integer = 76   ' Inicio bloque AÑO
+
+            ' --- Meses: 12 bloques de 3 columnas (PROG / VAC / %) -----------
+            Dim mes As Integer
+            For mes = 1 To 12
+                Dim c As Integer
+                c = COL_BASE + (mes - 1) * 3
+                Dim ocultar As Boolean
+                ocultar = (mes < MesInicio) Or (mes > MesFin)
+                ws.Columns(c).Hidden = ocultar
+                ws.Columns(c + 1).Hidden = ocultar
+                ws.Columns(c + 2).Hidden = ocultar
+            Next mes
+
+            ' --- Trimestres: 4 bloques de 3 columnas -----------------------
+            Dim trimIni(1 To 4) As Integer
+            Dim trimFin(1 To 4) As Integer
+            trimIni(1) = 1:  trimFin(1) = 3
+            trimIni(2) = 4:  trimFin(2) = 6
+            trimIni(3) = 7:  trimFin(3) = 9
+            trimIni(4) = 10: trimFin(4) = 12
+
+            Dim t As Integer
+            For t = 1 To 4
+                Dim colT As Integer
+                colT = COL_T1 + (t - 1) * 3
+                Dim mostrar As Boolean
+                mostrar = (trimIni(t) <= MesFin) And (trimFin(t) >= MesInicio)
+                ws.Columns(colT).Hidden = Not mostrar
+                ws.Columns(colT + 1).Hidden = Not mostrar
+                ws.Columns(colT + 2).Hidden = Not mostrar
+            Next t
+
+            ' --- AÑO: siempre visible ---------------------------------------
+            ws.Columns(COL_ANNO).Hidden = False
+            ws.Columns(COL_ANNO + 1).Hidden = False
+            ws.Columns(COL_ANNO + 2).Hidden = False
+
+            Exit For
+        End If
+    Next ws
+End Sub
+
+' =============================================================================
+' Subrutina principal
+'
+' Parámetros:
+'   RutaTxt      - Ruta completa al archivo .txt de la IPS
+'   RutaSalida   - Ruta completa donde se guardará la copia .xlsm
+'   NombreQuery  - Nombre exacto del Power Query a actualizar
+'   MesCorte     - Mes hasta el que se evalúa el período (1-12); se escribe en C19
+'   MesInicio    - Primer mes del período (1 para prórroga, mes inicio de vigencia)
+' =============================================================================
+Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
+                        NombreQuery As String, _
+                        MesCorte As Integer, MesInicio As Integer)
+
+    ' =========================================================================
+    ' FASE 1 — Preparar la plantilla con los datos correctos
+    ' =========================================================================
+
+    ' 1a. Actualizar ruta del Power Query PRIMERO
+    Dim Qry As WorkbookQuery
+    Set Qry = ThisWorkbook.Queries(NombreQuery)
+    Qry.Formula = ActualizarRutaM(Qry.Formula, RutaTxt)
+
+    ' 1b. Refrescar SOLO conexiones no-OLAP
+    '     Las cachés OLAP (Power Pivot / modelo de datos) se actualizan solas
+    '     en cascada cuando se refresca el Power Query que las alimenta.
+    Dim conn As WorkbookConnection
+    For Each conn In ThisWorkbook.Connections
+        Dim esOLAP As Boolean
+        esOLAP = False
+        On Error Resume Next
+        If conn.Type = xlConnectionTypeOLEDB Then
+            If conn.OLEDBConnection.CommandType = xlCmdCube Then esOLAP = True
+        End If
+        On Error GoTo 0
+
+        If Not esOLAP Then
+            On Error Resume Next
+            If conn.Type = xlConnectionTypeOLEDB Then
+                conn.OLEDBConnection.BackgroundQuery = False
+                conn.Refresh
+            ElseIf conn.Type = xlConnectionTypeODBC Then
+                conn.ODBCConnection.BackgroundQuery = False
+                conn.Refresh
+            End If
+            On Error GoTo 0
+        End If
+    Next conn
+
+    Application.CalculateUntilAsyncQueriesDone
+    DoEvents
+
+    ' 1c. Escribir C19 DESPUÉS del refresco
+    Dim wsVac As Worksheet
+    For Each wsVac In ThisWorkbook.Sheets
+        If wsVac.Name = "VACUNACIÓN" Then
+            wsVac.Range("C19").Value = MesCorte
+            Exit For
+        End If
+    Next wsVac
+
+    ' Dos pasadas de cálculo para resolver dependencias encadenadas
+    Application.CalculateFull
+    DoEvents
+    Application.CalculateFull
+    DoEvents
+
+    ' =========================================================================
+    ' FASE 2 — Ajustar la plantilla ANTES del SaveCopyAs
+    '          (columnas + segmentadores + hojas)
+    '          CLAVE: todo esto se hace aquí para que la COPIA ya salga lista
+    '          sin necesidad de abrirla en otra instancia de Excel.
+    '          Abrirla en otra instancia con conexiones OLAP provoca un
+    '          recálculo parcial del modelo de datos que corrompe los valores.
+    ' =========================================================================
+
+    ' 2a. Ocultar columnas fuera del período [MesInicio, MesCorte]
+    OcultarColumnasIrrelevantes ThisWorkbook, MesInicio, MesCorte
+
+    ' 2b. Ocultar segmentadores en hoja VACUNACIÓN
+    Dim sc As SlicerCache
+    Dim sl As Slicer
+    For Each sc In ThisWorkbook.SlicerCaches
+        For Each sl In sc.Slicers
+            If sl.Shape.Parent.Name = "VACUNACIÓN" Then
+                sl.Shape.Visible = False
+            End If
+        Next sl
+    Next sc
+
+    ' 2c. Gestionar visibilidad de hojas
+    Dim hojasVisibles As Variant
+    hojasVisibles = Array("VARIABLES", "VACUNACIÓN", "BASE POBLACION OBJETO", _
+                          "BASE POBLACION SUCEPTIBLE", "LINEAMIENTO PAI", _
+                          "INDICADOR", "FICHA TÉCNICA")
+
+    Dim ws As Worksheet
+    Dim estadoOriginal As Object
+    Set estadoOriginal = CreateObject("Scripting.Dictionary")
+
+    For Each ws In ThisWorkbook.Sheets
+        estadoOriginal(ws.Name) = ws.Visible
+        Dim estaEnLista As Boolean
+        estaEnLista = False
+        Dim h As Variant
+        For Each h In hojasVisibles
+            If ws.Name = h Then estaEnLista = True: Exit For
+        Next h
+        ws.Visible = IIf(estaEnLista, xlSheetVisible, xlSheetVeryHidden)
+    Next ws
+
+    ' 2d. Desactivar "actualizar al abrir" en todas las conexiones de la plantilla
+    '     antes del SaveCopyAs, para que la copia herede este estado.
+    For Each conn In ThisWorkbook.Connections
+        On Error Resume Next
+        If conn.Type = xlConnectionTypeOLEDB Then
+            conn.OLEDBConnection.BackgroundQuery = False
+            conn.OLEDBConnection.RefreshOnFileOpen = False
+        ElseIf conn.Type = xlConnectionTypeODBC Then
+            conn.ODBCConnection.BackgroundQuery = False
+            conn.ODBCConnection.RefreshOnFileOpen = False
+        End If
+        On Error GoTo 0
+    Next conn
+
+    ' 2e. Desactivar RefreshOnFileOpen en PivotCaches no-OLAP
+    '     (los OLAP NO se tocan: desconectarlos vaciaría los datos del modelo)
+    Dim pc As PivotCache
+    On Error Resume Next
+    For Each pc In ThisWorkbook.PivotCaches
+        pc.RefreshOnFileOpen = False
+        ' Solo desconectar cachés de rangos locales, nunca las OLAP
+        If pc.SourceType <> xlExternal Then
+            If pc.IsConnected Then pc.Disconnect
+        End If
+    Next pc
+    On Error GoTo 0
+
+    ' =========================================================================
+    ' FASE 3 — Guardar la copia (ya con columnas ocultas y ajustes aplicados)
+    ' =========================================================================
+    Dim FSO As Object
+    Set FSO = CreateObject("Scripting.FileSystemObject")
+    Dim Carpeta As String
+    Carpeta = FSO.GetParentFolderName(RutaSalida)
+    If Not FSO.FolderExists(Carpeta) Then FSO.CreateFolder Carpeta
+
+    ThisWorkbook.SaveCopyAs RutaSalida
+
+    ' =========================================================================
+    ' FASE 4 — Restaurar la plantilla a su estado original
+    ' =========================================================================
+
+    ' 4a. Restaurar visibilidad de hojas
+    For Each ws In ThisWorkbook.Sheets
+        If estadoOriginal.Exists(ws.Name) Then ws.Visible = estadoOriginal(ws.Name)
+    Next ws
+
+    ' 4b. Restaurar segmentadores
+    For Each sc In ThisWorkbook.SlicerCaches
+        For Each sl In sc.Slicers
+            If sl.Shape.Parent.Name = "VACUNACIÓN" Then sl.Shape.Visible = True
+        Next sl
+    Next sc
+
+    ' 4c. Restaurar columnas (mostrar todas)
+    OcultarColumnasIrrelevantes ThisWorkbook, 1, 12
+
+    ' 4d. Restaurar RefreshOnFileOpen en conexiones
+    For Each conn In ThisWorkbook.Connections
+        On Error Resume Next
+        If conn.Type = xlConnectionTypeOLEDB Then
+            conn.OLEDBConnection.RefreshOnFileOpen = True
+        ElseIf conn.Type = xlConnectionTypeODBC Then
+            conn.ODBCConnection.RefreshOnFileOpen = True
+        End If
+        On Error GoTo 0
+    Next conn
+
+    ' 4e. Restaurar PivotCaches no-OLAP (reconectar si es necesario)
+    On Error Resume Next
+    For Each pc In ThisWorkbook.PivotCaches
+        pc.RefreshOnFileOpen = True
+        If pc.SourceType <> xlExternal Then
+            If Not pc.IsConnected Then pc.MakeConnection
+        End If
+    Next pc
+    On Error GoTo 0
+
+End Sub
+
+
