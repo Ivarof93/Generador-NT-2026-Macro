@@ -1,4 +1,15 @@
 ' =============================================================================
+' Módulo VBA — ModPAI
+' Generador NT-PAI 2026 — MALLAMAS EPS
+'
+' Asignación de celdas de control en hoja VACUNACIÓN:
+'   C18 ? Número / texto del contrato      (NumContrato, argumento FechaContrato)
+'   C19 ? Mes de CORTE / fin del período   (MesCorte,  entero 1-12)
+'   C20 ? Mes de INICIO del período        (MesInicio, entero 1-12)
+' =============================================================================
+
+
+' =============================================================================
 ' Actualiza la ruta del archivo en la fórmula M del Power Query
 ' =============================================================================
 Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
@@ -15,24 +26,32 @@ End Function
 ' =============================================================================
 ' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN de un libro.
 '
-' Estructura desde columna Y (índice 25):
-'   ENE = cols 25-27  |  FEB = 28-30  |  MAR = 31-33  |  ...  |  DIC = 61-63
-'   T1  = cols 64-66  |  T2  = 67-69  |  T3  = 70-72  |  T4   = 73-75
-'   AÑO = cols 76-78  (siempre visible)
-'
-' MesInicio y MesFin son enteros 1-12.
-' Un trimestre se muestra si al menos un mes suyo cae dentro del período.
+' Lógica de visibilidad:
+'   Meses individuales : visible si MesInicio <= mes <= MesFin
+'   Trimestres         : visible si el trimestre tiene intersección con el
+'                        período activo (trimIni <= MesFin AND trimFin >= MesInicio)
+'   Columna AÑO (total acumulado): siempre visible.
 ' =============================================================================
 Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, MesFin As Integer)
     Dim ws As Worksheet
     For Each ws In wb.Sheets
         If ws.Name = "VACUNACIÓN" Then
 
-            Const COL_BASE  As Integer = 25   ' Columna Y = PROG ENE
-            Const COL_T1    As Integer = 64   ' Inicio bloque trimestres
-            Const COL_ANNO  As Integer = 76   ' Inicio bloque AÑO
+            ' ------------------------------------------------------------------
+            ' Constantes de layout (ajusta si cambia la plantilla)
+            ' COL_BASE  : primera columna de datos mensuales (mes 1 = enero)
+            '             cada mes ocupa 3 columnas contiguas
+            ' COL_T1    : primera columna del bloque trimestral T1
+            '             cada trimestre ocupa 3 columnas contiguas
+            ' COL_ANNO  : primera columna del bloque AÑO (total)
+            ' ------------------------------------------------------------------
+            Const COL_BASE As Integer = 25   ' columna Y  ? enero
+            Const COL_T1   As Integer = 61   ' columna BI ? T1   (12 meses × 3 = 36 cols ? 25+36=61)
+            Const COL_ANNO As Integer = 73   ' columna BU ? AÑO  (4 trims × 3 = 12 cols ? 61+12=73)
 
-            ' --- Meses: 12 bloques de 3 columnas (PROG / VAC / %) -----------
+            ' ------------------------------------------------------------------
+            ' 1. Columnas mensuales
+            ' ------------------------------------------------------------------
             Dim mes As Integer
             For mes = 1 To 12
                 Dim c As Integer
@@ -44,7 +63,12 @@ Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, MesFin As 
                 ws.Columns(c + 2).Hidden = ocultar
             Next mes
 
-            ' --- Trimestres: 4 bloques de 3 columnas -----------------------
+            ' ------------------------------------------------------------------
+            ' 2. Columnas trimestrales
+            '    T1 = meses 1-3, T2 = 4-6, T3 = 7-9, T4 = 10-12
+            '    Mostrar Tn si hay intersección entre el trimestre y el período:
+            '    trimIni <= MesFin  AND  trimFin >= MesInicio
+            ' ------------------------------------------------------------------
             Dim trimIni(1 To 4) As Integer
             Dim trimFin(1 To 4) As Integer
             trimIni(1) = 1:  trimFin(1) = 3
@@ -56,14 +80,16 @@ Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, MesFin As 
             For t = 1 To 4
                 Dim colT As Integer
                 colT = COL_T1 + (t - 1) * 3
-                Dim mostrar As Boolean
-                mostrar = (trimIni(t) <= MesFin) And (trimFin(t) >= MesInicio)
-                ws.Columns(colT).Hidden = Not mostrar
-                ws.Columns(colT + 1).Hidden = Not mostrar
-                ws.Columns(colT + 2).Hidden = Not mostrar
+                Dim mostrarT As Boolean
+                mostrarT = (trimIni(t) <= MesFin) And (trimFin(t) >= MesInicio)
+                ws.Columns(colT).Hidden = Not mostrarT
+                ws.Columns(colT + 1).Hidden = Not mostrarT
+                ws.Columns(colT + 2).Hidden = Not mostrarT
             Next t
 
-            ' --- AÑO: siempre visible ---------------------------------------
+            ' ------------------------------------------------------------------
+            ' 3. Columna AÑO — siempre visible
+            ' ------------------------------------------------------------------
             ws.Columns(COL_ANNO).Hidden = False
             ws.Columns(COL_ANNO + 1).Hidden = False
             ws.Columns(COL_ANNO + 2).Hidden = False
@@ -76,29 +102,33 @@ End Sub
 ' =============================================================================
 ' Subrutina principal
 '
-' Parámetros:
-'   RutaTxt      - Ruta completa al archivo .txt de la IPS
-'   RutaSalida   - Ruta completa donde se guardará la copia .xlsm
-'   NombreQuery  - Nombre exacto del Power Query a actualizar
-'   MesCorte     - Mes hasta el que se evalúa el período (1-12); se escribe en C19
-'   MesInicio    - Primer mes del período (1 para prórroga, mes inicio de vigencia)
+' Parámetros recibidos desde Python (en este orden):
+'   RutaTxt       : ruta del TXT temporal ya filtrado para esta IPS
+'   RutaSalida    : ruta completa del .xlsm de salida
+'   NombreQuery   : nombre del Power Query que apunta a la fuente TXT
+'   MesCorte      : mes FINAL  del período (1-12)  ? se escribe en C19
+'   MesInicio     : mes INICIAL del período (1-12)  ? se escribe en C20
+'   FechaContrato : número/texto del contrato        ? se escribe en C18
+'                   (pasar cadena vacía "" si no aplica)
+'
+' Asignación de celdas en hoja VACUNACIÓN:
+'   C18 ? número de contrato  (FechaContrato)
+'   C19 ? mes de corte / fin  (MesCorte)
+'   C20 ? mes de inicio       (MesInicio)
 ' =============================================================================
 Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
                         NombreQuery As String, _
-                        MesCorte As Integer, MesInicio As Integer)
+                        MesCorte As Integer, MesInicio As Integer, _
+                        Optional FechaContrato As String = "")
 
     ' =========================================================================
-    ' FASE 1 — Preparar la plantilla con los datos correctos
+    ' FASE 1 — Refrescar Power Query con el nuevo TXT
     ' =========================================================================
 
-    ' 1a. Actualizar ruta del Power Query PRIMERO
     Dim Qry As WorkbookQuery
     Set Qry = ThisWorkbook.Queries(NombreQuery)
     Qry.Formula = ActualizarRutaM(Qry.Formula, RutaTxt)
 
-    ' 1b. Refrescar SOLO conexiones no-OLAP
-    '     Las cachés OLAP (Power Pivot / modelo de datos) se actualizan solas
-    '     en cascada cuando se refresca el Power Query que las alimenta.
     Dim conn As WorkbookConnection
     For Each conn In ThisWorkbook.Connections
         Dim esOLAP As Boolean
@@ -125,16 +155,33 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Application.CalculateUntilAsyncQueriesDone
     DoEvents
 
-    ' 1c. Escribir C19 DESPUÉS del refresco
+    ' =========================================================================
+    ' FASE 1b — Escribir celdas de control y recalcular CON TODAS LAS HOJAS
+    '           VISIBLES.
+    '
+    '   C18 ? Número del contrato           (FechaContrato, argumento reutilizado)
+    '   C19 ? Mes de CORTE / fin            (MesCorte,  entero 1-12)
+    '   C20 ? Mes de INICIO                 (MesInicio, entero 1-12)
+    '
+    '   CRÍTICO: el cálculo debe ocurrir ANTES de ocultar hojas, porque
+    '   fórmulas en VACUNACIÓN referencian PARTOS (hoja estática).
+    '   Si PARTOS está oculta durante el cálculo ? #¡REF! en la copia.
+    ' =========================================================================
     Dim wsVac As Worksheet
     For Each wsVac In ThisWorkbook.Sheets
         If wsVac.Name = "VACUNACIÓN" Then
+            ' C18: número de contrato (solo si se proporcionó)
+            If FechaContrato <> "" Then
+                wsVac.Range("C18").Value = FechaContrato
+            End If
+            ' C19: mes de CORTE / fin del período
             wsVac.Range("C19").Value = MesCorte
+            ' C20: mes de INICIO del período
+            wsVac.Range("C20").Value = MesInicio
             Exit For
         End If
     Next wsVac
 
-    ' Dos pasadas de cálculo para resolver dependencias encadenadas
     Application.CalculateFull
     DoEvents
     Application.CalculateFull
@@ -142,14 +189,9 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
 
     ' =========================================================================
     ' FASE 2 — Ajustar la plantilla ANTES del SaveCopyAs
-    '          (columnas + segmentadores + hojas)
-    '          CLAVE: todo esto se hace aquí para que la COPIA ya salga lista
-    '          sin necesidad de abrirla en otra instancia de Excel.
-    '          Abrirla en otra instancia con conexiones OLAP provoca un
-    '          recálculo parcial del modelo de datos que corrompe los valores.
     ' =========================================================================
 
-    ' 2a. Ocultar columnas fuera del período [MesInicio, MesCorte]
+    ' 2a. Ocultar columnas fuera del período
     OcultarColumnasIrrelevantes ThisWorkbook, MesInicio, MesCorte
 
     ' 2b. Ocultar segmentadores en hoja VACUNACIÓN
@@ -164,6 +206,12 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next sc
 
     ' 2c. Gestionar visibilidad de hojas
+    '     PARTOS debe estar visible durante el cálculo (las fórmulas de VACUNACIÓN
+    '     la referencian), pero NO debe quedar visible en la copia guardada.
+    '     Estrategia:
+    '       1. Ocultar todo excepto las hojas de la lista (sin PARTOS).
+    '       2. Mantener PARTOS visible solo hasta el SaveCopyAs.
+    '       3. Ocultarla justo antes de guardar ? queda VeryHidden en la copia.
     Dim hojasVisibles As Variant
     hojasVisibles = Array("VARIABLES", "VACUNACIÓN", "BASE POBLACION OBJETO", _
                           "BASE POBLACION SUCEPTIBLE", "LINEAMIENTO PAI", _
@@ -184,8 +232,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         ws.Visible = IIf(estaEnLista, xlSheetVisible, xlSheetVeryHidden)
     Next ws
 
-    ' 2d. Desactivar "actualizar al abrir" en todas las conexiones de la plantilla
-    '     antes del SaveCopyAs, para que la copia herede este estado.
+    ' 2d. Desactivar "actualizar al abrir"
     For Each conn In ThisWorkbook.Connections
         On Error Resume Next
         If conn.Type = xlConnectionTypeOLEDB Then
@@ -199,12 +246,10 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next conn
 
     ' 2e. Desactivar RefreshOnFileOpen en PivotCaches no-OLAP
-    '     (los OLAP NO se tocan: desconectarlos vaciaría los datos del modelo)
     Dim pc As PivotCache
     On Error Resume Next
     For Each pc In ThisWorkbook.PivotCaches
         pc.RefreshOnFileOpen = False
-        ' Solo desconectar cachés de rangos locales, nunca las OLAP
         If pc.SourceType <> xlExternal Then
             If pc.IsConnected Then pc.Disconnect
         End If
@@ -212,8 +257,22 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     On Error GoTo 0
 
     ' =========================================================================
-    ' FASE 3 — Guardar la copia (ya con columnas ocultas y ajustes aplicados)
+    ' FASE 3 — Guardar la copia
+    '          Los cálculos ya se hicieron con PARTOS visible (Fase 1b).
+    '          Ahora la ocultamos antes de guardar para que NO aparezca en la
+    '          copia entregada al usuario. Se restaura inmediatamente después.
     ' =========================================================================
+    Dim wsPartos As Worksheet
+    Dim partosEraVisible As Boolean
+    partosEraVisible = False
+    For Each wsPartos In ThisWorkbook.Sheets
+        If wsPartos.Name = "PARTOS" Then
+            partosEraVisible = (wsPartos.Visible = xlSheetVisible)
+            wsPartos.Visible = xlSheetVeryHidden
+            Exit For
+        End If
+    Next wsPartos
+
     Dim FSO As Object
     Set FSO = CreateObject("Scripting.FileSystemObject")
     Dim Carpeta As String
@@ -222,8 +281,16 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
 
     ThisWorkbook.SaveCopyAs RutaSalida
 
+    ' Restaurar PARTOS en la plantilla (para el siguiente ciclo)
+    For Each wsPartos In ThisWorkbook.Sheets
+        If wsPartos.Name = "PARTOS" Then
+            If partosEraVisible Then wsPartos.Visible = xlSheetVisible
+            Exit For
+        End If
+    Next wsPartos
+
     ' =========================================================================
-    ' FASE 4 — Restaurar la plantilla a su estado original
+    ' FASE 4 — Restaurar plantilla a estado original
     ' =========================================================================
 
     ' 4a. Restaurar visibilidad de hojas
@@ -252,7 +319,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         On Error GoTo 0
     Next conn
 
-    ' 4e. Restaurar PivotCaches no-OLAP (reconectar si es necesario)
+    ' 4e. Restaurar PivotCaches no-OLAP
     On Error Resume Next
     For Each pc In ThisWorkbook.PivotCaches
         pc.RefreshOnFileOpen = True
@@ -261,6 +328,16 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
         End If
     Next pc
     On Error GoTo 0
+
+    ' 4f. Limpiar C18/C19/C20 para dejar la plantilla en blanco
+    For Each wsVac In ThisWorkbook.Sheets
+        If wsVac.Name = "VACUNACIÓN" Then
+            wsVac.Range("C18").Value = ""   ' número de contrato
+            wsVac.Range("C19").Value = ""   ' mes de corte
+            wsVac.Range("C20").Value = ""   ' mes de inicio
+            Exit For
+        End If
+    Next wsVac
 
 End Sub
 
