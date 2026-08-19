@@ -1,11 +1,17 @@
 ' =============================================================================
-' Módulo VBA — ModPAI
+' Módulo VBA — ModPAI  (VERSIÓN CORREGIDA — fix segmentador de RÉGIMEN)
 ' Generador NT-PAI 2026 — MALLAMAS EPS
 '
 ' Asignación de celdas de control en hoja VACUNACIÓN:
 '   C18 ? Número / texto del contrato      (NumContrato, argumento FechaContrato)
 '   C19 ? Mes de CORTE / fin del período   (MesCorte,  entero 1-12)
 '   C20 ? Mes de INICIO del período        (MesInicio, entero 1-12)
+'
+' CAMBIOS EN ESTA VERSIÓN:
+'   - Nuevo parámetro Regimen As String en ProcesarCombinacion ("S"/"C"/"U")
+'   - Nueva Sub AjustarFiltroRegimen: fuerza la selección correcta del
+'     segmentador OLAP "SegmentaciónDeDatos_REGIMEN" antes de calcular,
+'     evitando que quede "pegado" en Subsidiado cuando se procesa Unificado.
 ' =============================================================================
 
 
@@ -22,6 +28,106 @@ Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
         ActualizarRutaM = FormulaActual
     End If
 End Function
+
+' =============================================================================
+' NUEVO — Ajusta la selección del segmentador de RÉGIMEN (OLAP) según el
+' proceso que se está corriendo. Se debe llamar SIEMPRE justo después de
+' refrescar el Power Query y ANTES de calcular / escribir C18-C20.
+'
+'   Regimen = "S" -> deja seleccionado solo "Subsidiado"
+'   Regimen = "C" -> deja seleccionado solo "Contributivo"
+'   Regimen = "U" -> deja seleccionados AMBOS (Subsidiado + Contributivo)
+'
+' Nota: el nombre del SlicerCache está fijo como
+'       "SegmentaciónDeDatos_REGIMEN" — ajústalo si en tu libro se llama distinto
+'       (verifícalo con ThisWorkbook.SlicerCaches, imprimiendo sc.Name).
+' =============================================================================
+Sub AjustarFiltroRegimen(Regimen As String)
+    Dim sc As SlicerCache
+    Dim lvl As SlicerCacheLevel
+    Dim si As SlicerItem
+    Dim n As String
+    Dim itemsAMostrar() As String
+    Dim cnt As Integer
+    Dim originalScreenUpdating As Boolean
+
+    On Error Resume Next
+    Set sc = ThisWorkbook.SlicerCaches("SegmentaciónDeDatos_REGIMEN")
+    On Error GoTo 0
+
+    If sc Is Nothing Then
+        Debug.Print "ADVERTENCIA: no se encontró el segmentador SegmentaciónDeDatos_REGIMEN"
+        Exit Sub
+    End If
+
+    ' FIX: los Slicers OLAP fallan con error 1004 si ScreenUpdating=False.
+    ' Se activa solo durante este ajuste puntual (no hace visible la ventana,
+    ' Visible=False sigue aplicando de forma independiente) y se restaura al final.
+    originalScreenUpdating = Application.ScreenUpdating
+    Application.ScreenUpdating = True
+
+    On Error GoTo ErrHandler
+
+    If sc.OLAP Then
+        Set lvl = sc.SlicerCacheLevels(1)
+
+        ReDim itemsAMostrar(0 To lvl.SlicerItems.Count - 1)
+        cnt = 0
+        For Each si In lvl.SlicerItems
+            n = UCase(Trim(si.Value))
+            If Regimen = "U" Or Left(n, 1) = Regimen Then
+                itemsAMostrar(cnt) = si.Name   ' VisibleSlicerItemsList requiere el "Name" (unique name), no el Value
+                cnt = cnt + 1
+            End If
+        Next si
+
+        ' Salvaguarda: si por algún motivo no coincidió nada, mostrar todo
+        ' en vez de dejar el segmentador con 0 ítems (evita error 1004 distinto)
+        If cnt = 0 Then
+            ReDim itemsAMostrar(0 To lvl.SlicerItems.Count - 1)
+            cnt = 0
+            For Each si In lvl.SlicerItems
+                itemsAMostrar(cnt) = si.Name
+                cnt = cnt + 1
+            Next si
+        End If
+
+        ReDim Preserve itemsAMostrar(0 To cnt - 1)
+        sc.VisibleSlicerItemsList = itemsAMostrar
+
+    Else
+        ReDim itemsAMostrar(0 To sc.SlicerItems.Count - 1)
+        cnt = 0
+        For Each si In sc.SlicerItems
+            n = UCase(Trim(si.Name))
+            If Regimen = "U" Or Left(n, 1) = Regimen Then
+                itemsAMostrar(cnt) = si.Name
+                cnt = cnt + 1
+            End If
+        Next si
+
+        If cnt = 0 Then
+            ReDim itemsAMostrar(0 To sc.SlicerItems.Count - 1)
+            cnt = 0
+            For Each si In sc.SlicerItems
+                itemsAMostrar(cnt) = si.Name
+                cnt = cnt + 1
+            Next si
+        End If
+
+        ReDim Preserve itemsAMostrar(0 To cnt - 1)
+        sc.VisibleSlicerItemsList = itemsAMostrar
+    End If
+
+    GoTo Salir
+
+ErrHandler:
+    Debug.Print "ERROR en AjustarFiltroRegimen(" & Regimen & "): " & Err.Number & " - " & Err.Description
+    Resume Salir
+
+Salir:
+    Application.ScreenUpdating = originalScreenUpdating
+End Sub
 
 ' =============================================================================
 ' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN de un libro.
@@ -108,6 +214,7 @@ End Sub
 '   NombreQuery   : nombre del Power Query que apunta a la fuente TXT
 '   MesCorte      : mes FINAL  del período (1-12)  ? se escribe en C19
 '   MesInicio     : mes INICIAL del período (1-12)  ? se escribe en C20
+'   Regimen       : "S" / "C" / "U"  ? controla el segmentador de régimen (NUEVO)
 '   FechaContrato : número/texto del contrato        ? se escribe en C18
 '                   (pasar cadena vacía "" si no aplica)
 '
@@ -119,6 +226,7 @@ End Sub
 Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
                         NombreQuery As String, _
                         MesCorte As Integer, MesInicio As Integer, _
+                        Regimen As String, _
                         Optional FechaContrato As String = "")
 
     ' =========================================================================
@@ -153,6 +261,17 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next conn
 
     Application.CalculateUntilAsyncQueriesDone
+    DoEvents
+
+    ' =========================================================================
+    ' FASE 1a (NUEVA) — Forzar el filtro correcto del segmentador de RÉGIMEN
+    '           ANTES de calcular. Este es el fix del bug: el segmentador OLAP
+    '           "SegmentaciónDeDatos_REGIMEN" conserva su última selección
+    '           entre corridas; si no se fuerza aquí, un archivo "Unificado"
+    '           puede terminar mostrando solo el régimen que quedó
+    '           seleccionado de una corrida anterior (ej. Subsidiado).
+    ' =========================================================================
+    AjustarFiltroRegimen Regimen
     DoEvents
 
     ' =========================================================================
@@ -213,9 +332,7 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     '       2. Mantener PARTOS visible solo hasta el SaveCopyAs.
     '       3. Ocultarla justo antes de guardar ? queda VeryHidden en la copia.
     Dim hojasVisibles As Variant
-    hojasVisibles = Array("VARIABLES", "VACUNACIÓN", "BASE POBLACION OBJETO", _
-                          "BASE POBLACION SUCEPTIBLE", "LINEAMIENTO PAI", _
-                          "INDICADOR", "FICHA TÉCNICA")
+    hojasVisibles = Array("VACUNACIÓN")
 
     Dim ws As Worksheet
     Dim estadoOriginal As Object
