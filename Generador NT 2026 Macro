@@ -1,23 +1,8 @@
 ' =============================================================================
-' Módulo VBA — ModPAI  (VERSIÓN CORREGIDA — fix segmentador de RÉGIMEN)
+' Módulo VBA — ModPAI  (VERSIÓN FINAL — Nombre de archivo con ID de C11)
 ' Generador NT-PAI 2026 — MALLAMAS EPS
-'
-' Asignación de celdas de control en hoja VACUNACIÓN:
-'   C18 ? Número / texto del contrato      (NumContrato, argumento FechaContrato)
-'   C19 ? Mes de CORTE / fin del período   (MesCorte,  entero 1-12)
-'   C20 ? Mes de INICIO del período        (MesInicio, entero 1-12)
-'
-' CAMBIOS EN ESTA VERSIÓN:
-'   - Nuevo parámetro Regimen As String en ProcesarCombinacion ("S"/"C"/"U")
-'   - Nueva Sub AjustarFiltroRegimen: fuerza la selección correcta del
-'     segmentador OLAP "SegmentaciónDeDatos_REGIMEN" antes de calcular,
-'     evitando que quede "pegado" en Subsidiado cuando se procesa Unificado.
 ' =============================================================================
 
-
-' =============================================================================
-' Actualiza la ruta del archivo en la fórmula M del Power Query
-' =============================================================================
 Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
     Dim posInicio As Long, posFin As Long
     posInicio = InStr(1, UCase(FormulaActual), "FILE.CONTENTS(""") + 15
@@ -29,19 +14,6 @@ Function ActualizarRutaM(FormulaActual As String, NuevaRuta As String) As String
     End If
 End Function
 
-' =============================================================================
-' NUEVO — Ajusta la selección del segmentador de RÉGIMEN (OLAP) según el
-' proceso que se está corriendo. Se debe llamar SIEMPRE justo después de
-' refrescar el Power Query y ANTES de calcular / escribir C18-C20.
-'
-'   Regimen = "S" -> deja seleccionado solo "Subsidiado"
-'   Regimen = "C" -> deja seleccionado solo "Contributivo"
-'   Regimen = "U" -> deja seleccionados AMBOS (Subsidiado + Contributivo)
-'
-' Nota: el nombre del SlicerCache está fijo como
-'       "SegmentaciónDeDatos_REGIMEN" — ajústalo si en tu libro se llama distinto
-'       (verifícalo con ThisWorkbook.SlicerCaches, imprimiendo sc.Name).
-' =============================================================================
 Sub AjustarFiltroRegimen(Regimen As String)
     Dim sc As SlicerCache
     Dim lvl As SlicerCacheLevel
@@ -60,9 +32,6 @@ Sub AjustarFiltroRegimen(Regimen As String)
         Exit Sub
     End If
 
-    ' FIX: los Slicers OLAP fallan con error 1004 si ScreenUpdating=False.
-    ' Se activa solo durante este ajuste puntual (no hace visible la ventana,
-    ' Visible=False sigue aplicando de forma independiente) y se restaura al final.
     originalScreenUpdating = Application.ScreenUpdating
     Application.ScreenUpdating = True
 
@@ -70,19 +39,16 @@ Sub AjustarFiltroRegimen(Regimen As String)
 
     If sc.OLAP Then
         Set lvl = sc.SlicerCacheLevels(1)
-
         ReDim itemsAMostrar(0 To lvl.SlicerItems.Count - 1)
         cnt = 0
         For Each si In lvl.SlicerItems
             n = UCase(Trim(si.Value))
             If Regimen = "U" Or Left(n, 1) = Regimen Then
-                itemsAMostrar(cnt) = si.Name   ' VisibleSlicerItemsList requiere el "Name" (unique name), no el Value
+                itemsAMostrar(cnt) = si.Name
                 cnt = cnt + 1
             End If
         Next si
 
-        ' Salvaguarda: si por algún motivo no coincidió nada, mostrar todo
-        ' en vez de dejar el segmentador con 0 ítems (evita error 1004 distinto)
         If cnt = 0 Then
             ReDim itemsAMostrar(0 To lvl.SlicerItems.Count - 1)
             cnt = 0
@@ -91,10 +57,8 @@ Sub AjustarFiltroRegimen(Regimen As String)
                 cnt = cnt + 1
             Next si
         End If
-
         ReDim Preserve itemsAMostrar(0 To cnt - 1)
         sc.VisibleSlicerItemsList = itemsAMostrar
-
     Else
         ReDim itemsAMostrar(0 To sc.SlicerItems.Count - 1)
         cnt = 0
@@ -114,50 +78,26 @@ Sub AjustarFiltroRegimen(Regimen As String)
                 cnt = cnt + 1
             Next si
         End If
-
         ReDim Preserve itemsAMostrar(0 To cnt - 1)
         sc.VisibleSlicerItemsList = itemsAMostrar
     End If
-
     GoTo Salir
 
 ErrHandler:
-    Debug.Print "ERROR en AjustarFiltroRegimen(" & Regimen & "): " & Err.Number & " - " & Err.Description
+    Debug.Print "ERROR en AjustarFiltroRegimen: " & Err.Description
     Resume Salir
-
 Salir:
     Application.ScreenUpdating = originalScreenUpdating
 End Sub
 
-' =============================================================================
-' Oculta columnas fuera del rango de meses en la hoja VACUNACIÓN de un libro.
-'
-' Lógica de visibilidad:
-'   Meses individuales : visible si MesInicio <= mes <= MesFin
-'   Trimestres         : visible si el trimestre tiene intersección con el
-'                        período activo (trimIni <= MesFin AND trimFin >= MesInicio)
-'   Columna AÑO (total acumulado): siempre visible.
-' =============================================================================
 Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, mesFin As Integer)
     Dim ws As Worksheet
     For Each ws In wb.Sheets
         If ws.Name = "VACUNACIÓN" Then
+            Const COL_BASE As Integer = 25
+            Const COL_T1   As Integer = 61
+            Const COL_ANNO As Integer = 73
 
-            ' ------------------------------------------------------------------
-            ' Constantes de layout (ajusta si cambia la plantilla)
-            ' COL_BASE  : primera columna de datos mensuales (mes 1 = enero)
-            '             cada mes ocupa 3 columnas contiguas
-            ' COL_T1    : primera columna del bloque trimestral T1
-            '             cada trimestre ocupa 3 columnas contiguas
-            ' COL_ANNO  : primera columna del bloque AÑO (total)
-            ' ------------------------------------------------------------------
-            Const COL_BASE As Integer = 25   ' columna Y  ? enero
-            Const COL_T1   As Integer = 61   ' columna BI ? T1   (12 meses × 3 = 36 cols ? 25+36=61)
-            Const COL_ANNO As Integer = 73   ' columna BU ? AÑO  (4 trims × 3 = 12 cols ? 61+12=73)
-
-            ' ------------------------------------------------------------------
-            ' 1. Columnas mensuales
-            ' ------------------------------------------------------------------
             Dim mes As Integer
             For mes = 1 To 12
                 Dim c As Integer
@@ -169,12 +109,6 @@ Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, mesFin As 
                 ws.Columns(c + 2).Hidden = ocultar
             Next mes
 
-            ' ------------------------------------------------------------------
-            ' 2. Columnas trimestrales
-            '    T1 = meses 1-3, T2 = 4-6, T3 = 7-9, T4 = 10-12
-            '    Mostrar Tn si hay intersección entre el trimestre y el período:
-            '    trimIni <= MesFin  AND  trimFin >= MesInicio
-            ' ------------------------------------------------------------------
             Dim trimIni(1 To 4) As Integer
             Dim trimFin(1 To 4) As Integer
             trimIni(1) = 1:  trimFin(1) = 3
@@ -193,176 +127,97 @@ Sub OcultarColumnasIrrelevantes(wb As Workbook, MesInicio As Integer, mesFin As 
                 ws.Columns(colT + 2).Hidden = Not mostrarT
             Next t
 
-            ' ------------------------------------------------------------------
-            ' 3. Columna AÑO — siempre visible
-            ' ------------------------------------------------------------------
             ws.Columns(COL_ANNO).Hidden = False
             ws.Columns(COL_ANNO + 1).Hidden = False
             ws.Columns(COL_ANNO + 2).Hidden = False
-
             Exit For
         End If
     Next ws
 End Sub
 
-' =============================================================================
-' Subrutina principal
-'
-' Parámetros recibidos desde Python (en este orden):
-'   RutaTxt       : ruta del TXT temporal ya filtrado para esta IPS
-'   RutaSalida    : ruta completa del .xlsm de salida
-'   NombreQuery   : nombre del Power Query que apunta a la fuente TXT
-'   MesCorte      : mes FINAL  del período (1-12)  ? se escribe en C19
-'   MesInicio     : mes INICIAL del período (1-12)  ? se escribe en C20
-'   Regimen       : "S" / "C" / "U"  ? controla el segmentador de régimen (NUEVO)
-'   FechaContrato : número/texto del contrato        ? se escribe en C18
-'                   (pasar cadena vacía "" si no aplica)
-'
-' Asignación de celdas en hoja VACUNACIÓN:
-'   C18 ? número de contrato  (FechaContrato)
-'   C19 ? mes de corte / fin  (MesCorte)
-'   C20 ? mes de inicio       (MesInicio)
-' =============================================================================
 Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
                         NombreQuery As String, _
                         MesCorte As Integer, MesInicio As Integer, _
                         Regimen As String, _
-                        Optional FechaContrato As String = "")
+                        Optional FechaContrato As String = "", _
+                        Optional Modalidad As String = "")
 
-    ' =========================================================================
-    ' FASE 1 — Refrescar Power Query con el nuevo TXT
-    ' =========================================================================
+    ' 1. Escribir parámetros de control primero
+    Dim wsVac As Worksheet
+    Set wsVac = ThisWorkbook.Sheets("VACUNACIÓN")
+    
+    If Regimen = "U" Then
+        wsVac.Range("C17").Value = "Unificado"
+    ElseIf Regimen = "S" Then
+        wsVac.Range("C17").Value = "Subsidiado"
+    ElseIf Regimen = "C" Then
+        wsVac.Range("C17").Value = "Contributivo"
+    End If
+    If FechaContrato <> "" Then wsVac.Range("C18").Value = FechaContrato
+    wsVac.Range("C19").Value = MesCorte
+    wsVac.Range("C20").Value = MesInicio
+    If Modalidad <> "" Then wsVac.Range("C21").Value = Modalidad
 
+    ' 2. Actualizar ruta de Power Query
     Dim Qry As WorkbookQuery
     Set Qry = ThisWorkbook.Queries(NombreQuery)
     Qry.Formula = ActualizarRutaM(Qry.Formula, RutaTxt)
 
+    ' 3. Bloquear refresco en segundo plano para garantizar sincronía
     Dim conn As WorkbookConnection
-    For Each conn In ThisWorkbook.Connections
-        Dim esOLAP As Boolean
-        esOLAP = False
-        On Error Resume Next
-        If conn.Type = xlConnectionTypeOLEDB Then
-            If conn.OLEDBConnection.CommandType = xlCmdCube Then esOLAP = True
-        End If
-        On Error GoTo 0
-
-        If Not esOLAP Then
-            On Error Resume Next
-            If conn.Type = xlConnectionTypeOLEDB Then
-                conn.OLEDBConnection.BackgroundQuery = False
-                conn.Refresh
-            ElseIf conn.Type = xlConnectionTypeODBC Then
-                conn.ODBCConnection.BackgroundQuery = False
-                conn.Refresh
-            End If
-            On Error GoTo 0
-        End If
-    Next conn
-
-    Application.CalculateUntilAsyncQueriesDone
-    DoEvents
-
-    ' =========================================================================
-    ' FASE 1a (NUEVA) — Forzar el filtro correcto del segmentador de RÉGIMEN
-    '           ANTES de calcular. Este es el fix del bug: el segmentador OLAP
-    '           "SegmentaciónDeDatos_REGIMEN" conserva su última selección
-    '           entre corridas; si no se fuerza aquí, un archivo "Unificado"
-    '           puede terminar mostrando solo el régimen que quedó
-    '           seleccionado de una corrida anterior (ej. Subsidiado).
-    ' =========================================================================
-    AjustarFiltroRegimen Regimen
-    DoEvents
-
-    ' =========================================================================
-    ' FASE 1b — Escribir celdas de control y recalcular CON TODAS LAS HOJAS
-    '           VISIBLES.
-    '
-    '   C18 ? Número del contrato           (FechaContrato, argumento reutilizado)
-    '   C19 ? Mes de CORTE / fin            (MesCorte,  entero 1-12)
-    '   C20 ? Mes de INICIO                 (MesInicio, entero 1-12)
-    '
-    '   CRÍTICO: el cálculo debe ocurrir ANTES de ocultar hojas, porque
-    '   fórmulas en VACUNACIÓN referencian PARTOS (hoja estática).
-    '   Si PARTOS está oculta durante el cálculo ? #¡REF! en la copia.
-    ' =========================================================================
-    Dim wsVac As Worksheet
-    For Each wsVac In ThisWorkbook.Sheets
-        If wsVac.Name = "VACUNACIÓN" Then
-            ' C18: número de contrato (solo si se proporcionó)
-            If FechaContrato <> "" Then
-                wsVac.Range("C18").Value = FechaContrato
-            End If
-            ' C19: mes de CORTE / fin del período
-            wsVac.Range("C19").Value = MesCorte
-            ' C20: mes de INICIO del período
-            wsVac.Range("C20").Value = MesInicio
-            Exit For
-        End If
-    Next wsVac
-
-    Application.CalculateFull
-    DoEvents
-    Application.CalculateFull
-    DoEvents
-
-    ' =========================================================================
-    ' FASE 2 — Ajustar la plantilla ANTES del SaveCopyAs
-    ' =========================================================================
-
-    ' 2a. Ocultar columnas fuera del período
-    OcultarColumnasIrrelevantes ThisWorkbook, MesInicio, MesCorte
-
-    ' 2b. Ocultar segmentadores en hoja VACUNACIÓN
-    Dim sc As SlicerCache
-    Dim sl As Slicer
-    For Each sc In ThisWorkbook.SlicerCaches
-        For Each sl In sc.Slicers
-            If sl.Shape.Parent.Name = "VACUNACIÓN" Then
-                sl.Shape.Visible = False
-            End If
-        Next sl
-    Next sc
-
-    ' 2c. Gestionar visibilidad de hojas
-    '     PARTOS debe estar visible durante el cálculo (las fórmulas de VACUNACIÓN
-    '     la referencian), pero NO debe quedar visible en la copia guardada.
-    '     Estrategia:
-    '       1. Ocultar todo excepto las hojas de la lista (sin PARTOS).
-    '       2. Mantener PARTOS visible solo hasta el SaveCopyAs.
-    '       3. Ocultarla justo antes de guardar ? queda VeryHidden en la copia.
-    Dim hojasVisibles As Variant
-    hojasVisibles = Array("VACUNACIÓN")
-
-    Dim ws As Worksheet
-    Dim estadoOriginal As Object
-    Set estadoOriginal = CreateObject("Scripting.Dictionary")
-
-    For Each ws In ThisWorkbook.Sheets
-        estadoOriginal(ws.Name) = ws.Visible
-        Dim estaEnLista As Boolean
-        estaEnLista = False
-        Dim h As Variant
-        For Each h In hojasVisibles
-            If ws.Name = h Then estaEnLista = True: Exit For
-        Next h
-        ws.Visible = IIf(estaEnLista, xlSheetVisible, xlSheetVeryHidden)
-    Next ws
-
-    ' 2d. Desactivar "actualizar al abrir"
     For Each conn In ThisWorkbook.Connections
         On Error Resume Next
         If conn.Type = xlConnectionTypeOLEDB Then
             conn.OLEDBConnection.BackgroundQuery = False
-            conn.OLEDBConnection.RefreshOnFileOpen = False
         ElseIf conn.Type = xlConnectionTypeODBC Then
             conn.ODBCConnection.BackgroundQuery = False
+        End If
+        On Error GoTo 0
+    Next conn
+
+    ' 4. Refrescar TODO (Queries, Data Model, Tablas Dinámicas) de forma síncrona
+    ThisWorkbook.RefreshAll
+    Application.CalculateUntilAsyncQueriesDone
+    DoEvents
+
+    ' 5. Calcular libro completo y forzar actualización
+    Application.CalculateFull
+    DoEvents
+
+    ' 6. Forzar segmentador al régimen actual (AHORA, cuando la data ya cargó)
+    AjustarFiltroRegimen Regimen
+    DoEvents
+    Application.CalculateFull ' Recálculo final tras mover el segmentador
+
+    ' 7. Preparación de Interfaz (Ocultar columnas, segmentadores y hojas)
+    OcultarColumnasIrrelevantes ThisWorkbook, MesInicio, MesCorte
+
+    Dim sc As SlicerCache
+    Dim sl As Slicer
+    For Each sc In ThisWorkbook.SlicerCaches
+        For Each sl In sc.Slicers
+            If sl.Shape.Parent.Name = "VACUNACIÓN" Then sl.Shape.Visible = False
+        Next sl
+    Next sc
+
+    Dim ws As Worksheet
+    For Each ws In ThisWorkbook.Sheets
+        If ws.Name <> "VACUNACIÓN" Then
+            ws.Visible = xlSheetVeryHidden
+        End If
+    Next ws
+
+    ' 8. Desconectar actualización para el archivo final exportado
+    For Each conn In ThisWorkbook.Connections
+        On Error Resume Next
+        If conn.Type = xlConnectionTypeOLEDB Then
+            conn.OLEDBConnection.RefreshOnFileOpen = False
+        ElseIf conn.Type = xlConnectionTypeODBC Then
             conn.ODBCConnection.RefreshOnFileOpen = False
         End If
         On Error GoTo 0
     Next conn
 
-    ' 2e. Desactivar RefreshOnFileOpen en PivotCaches no-OLAP
     Dim pc As PivotCache
     On Error Resume Next
     For Each pc In ThisWorkbook.PivotCaches
@@ -373,89 +228,35 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next pc
     On Error GoTo 0
 
-    ' =========================================================================
-    ' FASE 3 — Guardar la copia
-    '          Los cálculos ya se hicieron con PARTOS visible (Fase 1b).
-    '          Ahora la ocultamos antes de guardar para que NO aparezca en la
-    '          copia entregada al usuario. Se restaura inmediatamente después.
-    ' =========================================================================
-    Dim wsPartos As Worksheet
-    Dim partosEraVisible As Boolean
-    partosEraVisible = False
-    For Each wsPartos In ThisWorkbook.Sheets
-        If wsPartos.Name = "PARTOS" Then
-            partosEraVisible = (wsPartos.Visible = xlSheetVisible)
-            wsPartos.Visible = xlSheetVeryHidden
-            Exit For
-        End If
-    Next wsPartos
-
+    ' 9. Crear carpetas y Guardar Copia con el ID de la celda C11
     Dim FSO As Object
     Set FSO = CreateObject("Scripting.FileSystemObject")
     Dim Carpeta As String
+    
     Carpeta = FSO.GetParentFolderName(RutaSalida)
     If Not FSO.FolderExists(Carpeta) Then FSO.CreateFolder Carpeta
 
-    ThisWorkbook.SaveCopyAs RutaSalida
+    Dim idCelda As String
+    idCelda = Trim(wsVac.Range("C11").Value)
+    If idCelda = "" Then idCelda = "SIN-ID"
+    
+    idCelda = Replace(idCelda, "/", "-")
+    idCelda = Replace(idCelda, "\", "-")
+    idCelda = Replace(idCelda, ":", "")
+    idCelda = Replace(idCelda, "*", "")
+    idCelda = Replace(idCelda, "?", "")
+    idCelda = Replace(idCelda, """", "")
+    idCelda = Replace(idCelda, "<", "")
+    idCelda = Replace(idCelda, ">", "")
+    idCelda = Replace(idCelda, "|", "")
+    
+    Dim NombreFinal As String
+    NombreFinal = "NT-PAI-" & idCelda & "-" & Regimen & ".xlsm"
 
-    ' Restaurar PARTOS en la plantilla (para el siguiente ciclo)
-    For Each wsPartos In ThisWorkbook.Sheets
-        If wsPartos.Name = "PARTOS" Then
-            If partosEraVisible Then wsPartos.Visible = xlSheetVisible
-            Exit For
-        End If
-    Next wsPartos
+    ThisWorkbook.SaveCopyAs Carpeta & "\" & NombreFinal
 
-    ' =========================================================================
-    ' FASE 4 — Restaurar plantilla a estado original
-    ' =========================================================================
-
-    ' 4a. Restaurar visibilidad de hojas
-    For Each ws In ThisWorkbook.Sheets
-        If estadoOriginal.Exists(ws.Name) Then ws.Visible = estadoOriginal(ws.Name)
-    Next ws
-
-    ' 4b. Restaurar segmentadores
-    For Each sc In ThisWorkbook.SlicerCaches
-        For Each sl In sc.Slicers
-            If sl.Shape.Parent.Name = "VACUNACIÓN" Then sl.Shape.Visible = True
-        Next sl
-    Next sc
-
-    ' 4c. Restaurar columnas (mostrar todas)
-    OcultarColumnasIrrelevantes ThisWorkbook, 1, 12
-
-    ' 4d. Restaurar RefreshOnFileOpen en conexiones
-    For Each conn In ThisWorkbook.Connections
-        On Error Resume Next
-        If conn.Type = xlConnectionTypeOLEDB Then
-            conn.OLEDBConnection.RefreshOnFileOpen = True
-        ElseIf conn.Type = xlConnectionTypeODBC Then
-            conn.ODBCConnection.RefreshOnFileOpen = True
-        End If
-        On Error GoTo 0
-    Next conn
-
-    ' 4e. Restaurar PivotCaches no-OLAP
-    On Error Resume Next
-    For Each pc In ThisWorkbook.PivotCaches
-        pc.RefreshOnFileOpen = True
-        If pc.SourceType <> xlExternal Then
-            If Not pc.IsConnected Then pc.MakeConnection
-        End If
-    Next pc
-    On Error GoTo 0
-
-    ' 4f. Limpiar C18/C19/C20 para dejar la plantilla en blanco
-    For Each wsVac In ThisWorkbook.Sheets
-        If wsVac.Name = "VACUNACIÓN" Then
-            wsVac.Range("C18").Value = ""   ' número de contrato
-            wsVac.Range("C19").Value = ""   ' mes de corte
-            wsVac.Range("C20").Value = ""   ' mes de inicio
-            Exit For
-        End If
-    Next wsVac
+    ' NOTA: Se eliminó todo el bloque de restauración (Paso 11).
+    ' Python descartará este libro sin guardar.
 
 End Sub
-
 
