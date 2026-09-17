@@ -228,35 +228,8 @@ Sub ProcesarCombinacion(RutaTxt As String, RutaSalida As String, _
     Next pc
     On Error GoTo 0
 
-    ' 9. Crear carpetas y Guardar Copia con el ID de la celda C11
-    Dim FSO As Object
-    Set FSO = CreateObject("Scripting.FileSystemObject")
-    Dim Carpeta As String
-    
-    Carpeta = FSO.GetParentFolderName(RutaSalida)
-    If Not FSO.FolderExists(Carpeta) Then FSO.CreateFolder Carpeta
-
-    Dim idCelda As String
-    idCelda = Trim(wsVac.Range("C11").Value)
-    If idCelda = "" Then idCelda = "SIN-ID"
-    
-    idCelda = Replace(idCelda, "/", "-")
-    idCelda = Replace(idCelda, "\", "-")
-    idCelda = Replace(idCelda, ":", "")
-    idCelda = Replace(idCelda, "*", "")
-    idCelda = Replace(idCelda, "?", "")
-    idCelda = Replace(idCelda, """", "")
-    idCelda = Replace(idCelda, "<", "")
-    idCelda = Replace(idCelda, ">", "")
-    idCelda = Replace(idCelda, "|", "")
-    
-    Dim NombreFinal As String
-    NombreFinal = "NT-PAI-" & idCelda & "-" & Regimen & ".xlsm"
-
-    ThisWorkbook.SaveCopyAs Carpeta & "\" & NombreFinal
-
-    ' NOTA: Se eliminó todo el bloque de restauración (Paso 11).
-    ' Python descartará este libro sin guardar.
+    ' 9. Guardar Copia
+    ' Python ya construyó la estructura (Cápita/Evento) y el nombre exacto del archivo.
+    ThisWorkbook.SaveCopyAs RutaSalida
 
 End Sub
-
